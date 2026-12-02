@@ -87,7 +87,7 @@ def background_snapshot(game_dir,pid=None):
         except Exception: event('diagnostic_error',traceback=traceback.format_exc())
     threading.Thread(target=work,daemon=True).start()
 
-def launch(exe,game_dir,on_report=None):
+def launch(exe,game_dir,on_report=None,on_exit=None):
     output=(_directory/'game-output.log').open('ab') if _directory else subprocess.DEVNULL
     try:
         process=subprocess.Popen([str(exe)],cwd=game_dir,stdout=output,stderr=subprocess.STDOUT)
@@ -107,6 +107,9 @@ def launch(exe,game_dir,on_report=None):
             time.sleep(1)
         code=process.returncode
         event('game_exited',pid=process.pid,exit_code=code,exit_hex=f'0x{code&0xffffffff:08X}',elapsed_seconds=round(time.monotonic()-started))
+        if on_exit:
+            try:on_exit()
+            except Exception:event('diagnostic_error',stage='on_exit',traceback=traceback.format_exc())
         try:
             if code!=0:
                 time.sleep(3) # Allow Windows Error Reporting to finalize its report.

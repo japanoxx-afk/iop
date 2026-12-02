@@ -64,6 +64,10 @@ class ServerTab:
         ttk.Button(row,text='Radmin 방화벽 허용 (관리자)',command=self._server_firewall).pack(side='left')
         ttk.Button(row,text='서버 로그 폴더',command=lambda:self.open_folder(str(self._server_data()))).pack(side='left',padx=8)
         ttk.Label(row,text='로비 동작 검증 완료 · 두 PC 대전 완주 미검증',foreground='#666').pack(side='right')
+        rules=ttk.Frame(p); rules.pack(fill='x',padx=18,pady=4)
+        self.preverian_ground=tk.BooleanVar(value=bool(self.cfg.get('preverian_ground',True)))
+        ttk.Checkbutton(rules,text='아트로스 프리베리안 = 지상 유닛 (A·B 같은 설정이어야 접속)',variable=self.preverian_ground,
+                        command=self._save_preverian_ground).pack(side='left')
         diag=ttk.Frame(p); diag.pack(fill='x',padx=18,pady=4)
         ttk.Button(diag,text='검은 화면 / 오류 진단 ZIP 저장',command=self._diagnostic_report).pack(side='left')
         ttk.Button(diag,text='진단 로그 폴더',command=lambda:self.open_folder(str(self.diagnostic_dir.parent))).pack(side='left',padx=8)
@@ -217,6 +221,8 @@ class ServerTab:
         if getattr(self,"_hotkeys_dirty",False):
             messagebox.showinfo("단축키 저장 필요","생산 단축키 탭에서 설정 저장을 누른 뒤 게임을 시작하세요."); return
         record_replays=bool(self.cfg.get('replay_record',True))
+        import iop_ground
+        ground=iop_ground.enabled(self.cfg)
         diagnostics.event("launch_requested",game_dir=game_dir,mode=mode,server=address,network=network,record_replays=record_replays)
         self._launch_pending=True
         self._log_server('게임 준비: 화염병 수정 / hosts 자동 등록 / A·B 파일 비교…')
@@ -224,6 +230,8 @@ class ServerTab:
             from iop_sync import fix_flame,manifest,fetch_manifest,compare
             from iop_hotkeys import apply,is_applied
             from iop_assets import ensure_game_files
+            # Every check below works on the original bytes: undo a previous Preverian patch first.
+            diagnostics.event('preverian_ground_restored',changed=iop_ground.restore(game_dir))
             assets=ensure_game_files(game_dir)
             diagnostics.event('game_files_checked',**assets)
             # Installs the bitmap-based hook; replaces any v0.026-v0.032 hook.
@@ -242,31 +250,37 @@ class ServerTab:
                 diagnostics.event('replay_recorder_checked',changed=apply_replay(game_dir))
             else:
                 diagnostics.event('replay_recorder_removed',changed=remove_replay(game_dir))
-            if not network: return str(Path(game_dir)/'iop.exe'),None,0
+            def ready(exe):
+                # Last step before the process starts (see iop_ground).
+                if ground: diagnostics.event('preverian_ground_applied',changed=iop_ground.apply(game_dir,exe))
+                return exe
+            if not network: return ready(str(Path(game_dir)/'iop.exe')),None,0
             try:
                 ip=resolve_server(address)
                 with socket.create_connection((ip,6305),timeout=3): pass
                 remote=fetch_manifest(ip)
             except (OSError,ValueError) as exc:
                 diagnostics.event('offline_launch',reason=str(exc))
-                return str(Path(game_dir)/'iop.exe'),None,0
+                return ready(str(Path(game_dir)/'iop.exe')),None,0
             if hosts_mapping()!=ip:
                 self._admin_action('--set-hosts-auto',ip,wait=True)
             if hosts_mapping()!=ip or resolve_server(SERVER_NAME)!=ip:
                 raise ValueError('hosts 등록 결과를 확인하지 못했습니다. 게임을 실행하지 않았습니다.')
             count=compare(manifest(game_dir),remote)
-            return str(prepare_private_exe(game_dir,ip)),ip,count
+            return ready(str(prepare_private_exe(game_dir,ip))),ip,count
         def done(result,error):
             self._launch_pending=False
             if error:
+                iop_ground.restore(game_dir)
                 messagebox.showerror('게임 시작 실패',error+'\n\nA 서버 ON, 양쪽 새 런처, Radmin 연결 및 방화벽(TCP 6306 포함)을 확인하세요.'); return
             exe,ip,count=result
             if self.game_dir!=game_dir:
+                iop_ground.restore(game_dir)
                 self._log_server('게임 폴더가 변경되어 실행을 취소했습니다. 다시 실행하세요.'); return
             try:
                 self.set_display_mode(mode,aspect,resolution)
                 diagnostics.event("launch_ready",mode=mode,server=ip,matched_files=count)
-                self._game_process=diagnostics.launch(exe,game_dir,on_report=lambda path:self.server.events.put(('log','게임 종료 분석 ZIP 자동 저장: '+str(path))))
+                self._game_process=diagnostics.launch(exe,game_dir,on_report=lambda path:self.server.events.put(('log','게임 종료 분석 ZIP 자동 저장: '+str(path))),on_exit=lambda:iop_ground.restore(game_dir))
                 if self._game_timer:
                     self._game_timer.stop()
                 self._game_timer=GameTimerOverlay(
@@ -278,11 +292,17 @@ class ServerTab:
                 self.watch_recordings(self._game_process)
                 if ip:
                     self.mapping_ip.set(ip); self.connect_to.set(SERVER_NAME); self._save_network()
-                self._log_server(f'게임 시작: iop.exe · {mode} · '+(f'A·B {count}개 파일 일치 / {ip}' if ip else '로컬 실행'))
+                self._log_server(f'게임 시작: iop.exe · {mode} · '+('프리베리안 지상 · ' if ground else '')+(f'A·B {count}개 파일 일치 / {ip}' if ip else '로컬 실행'))
             except Exception as exc:
                 diagnostics.event('launch_error',traceback=traceback.format_exc())
+                if not (self._game_process and self._game_process.poll() is None): iop_ground.restore(game_dir)
                 messagebox.showerror('실행 실패',str(exc)+'\n진단 로그 폴더에서 로그를 확인하세요.')
         self._job(prepare,done)
+
+    def _save_preverian_ground(self):
+        self.cfg['preverian_ground']=bool(self.preverian_ground.get())
+        import iop_config
+        iop_config.save(str(iop_config.config_path()),self.cfg)
 
     def _diagnostic_report(self):
         if self._need_game_dir(): return

@@ -332,12 +332,19 @@ class ReplayTab:
         self._last_replay_path = Path(path)
         self.set_status("리플레이 준비 중…")
 
+        import iop_ground
+        ground = iop_ground.enabled(self.cfg)
+
         def work():
+            iop_ground.restore(game_dir)
             from iop_assets import ensure_game_files
             ensure_game_files(game_dir)
             from iop_hill_vision import apply as apply_hill
             apply_hill(game_dir)
-            return replays.prepare_playback(game_dir, path)
+            playback = replays.prepare_playback(game_dir, path)
+            if ground:
+                iop_ground.apply(game_dir, playback.exe)
+            return playback
 
         def done(playback, error):
             if error:
@@ -348,6 +355,7 @@ class ReplayTab:
                     "리플레이 재생", "\n\n".join(playback.warnings) +
                     "\n\n기록과 다르게 진행될 수 있습니다. 그래도 재생할까요?"):
                 replays.cleanup_playback(game_dir, playback)
+                iop_ground.restore(game_dir)
                 return
             try:
                 mode = self.mode_var.get() if hasattr(self, "mode_var") else "window"
@@ -355,6 +363,7 @@ class ReplayTab:
                 process = diagnostics.launch(playback.exe, game_dir)
             except Exception as exc:
                 replays.cleanup_playback(game_dir, playback)
+                iop_ground.restore(game_dir)
                 messagebox.showerror("리플레이 재생 실패", str(exc))
                 return
             diagnostics.event("replay_play", file=str(path), pid=process.pid)
@@ -375,6 +384,8 @@ class ReplayTab:
                 self.after(1000, poll)
                 return
             replays.cleanup_playback(self.game_dir, playback)
+            import iop_ground
+            iop_ground.restore(self.game_dir)
             if self._replay_panel:
                 self._replay_panel.stop()
             self.set_status("리플레이 재생 종료")

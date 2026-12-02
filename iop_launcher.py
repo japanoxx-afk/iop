@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 from iop_server_tab import ServerTab
 
-VERSION = "0.041"
+VERSION = "0.041.1"
 MANUAL_DOWNLOAD_URL = "https://github.com/japanoxx-afk/iop/tree/main/release"
 
 # ---- IPX 네트워크(Radmin) 진단/적용용 PowerShell 스크립트 ----
@@ -187,6 +187,9 @@ class Launcher(ReplayTab, MapViewerTab, HotkeyTab, ServerTab, tk.Tk):
                     "우측 상단 [게임 폴더 지정] 버튼으로 언제든 다시 지정할 수 있습니다.")
 
         if self.game_dir:
+            # A game left running by a crashed launcher keeps its files (restore skips files in use).
+            import iop_ground
+            iop_ground.restore(self.game_dir)
             if result and result.get("ok"):
                 self._install_update_graphics()
             self._check_local_sync()

@@ -45,19 +45,24 @@ def manifest(game_dir):
            and not is_multiplayer_map(p.relative_to(root).as_posix())}
     if 'data/gweapon.res' not in files: raise ValueError('게임 데이터 폴더가 올바르지 않습니다.')
     from iop_hotkeys import normalize_exe,normalize_labels
+    # A running game has the Preverian patch applied: hash what the files were before it.
+    from iop_ground import original_bytes
     result={}
     for name,path in sorted(files.items()):
-        data=path.read_bytes()
+        data=original_bytes(root,path,path.read_bytes())
         if name in ('data/button.res','data/kbutton.res'): data=normalize_labels(data)
         result[name]=hashlib.sha256(data).hexdigest()
     from iop_stability import normalize
     from iop_hill_vision import normalize as normalize_hill_vision
     from iop_replay_patch import normalize as normalize_replay
-    result['iop.exe']=hashlib.sha256(normalize_replay(normalize_hill_vision(normalize(normalize_exe(patched_bytes((root/'iop.exe').read_bytes(),'127.0.0.1')))))).hexdigest()
+    result['iop.exe']=hashlib.sha256(normalize_replay(normalize_hill_vision(normalize(normalize_exe(patched_bytes(original_bytes(root,root/'iop.exe',(root/'iop.exe').read_bytes()),'127.0.0.1')))))).hexdigest()
     # Fog rules are not in any file hash (the exe is normalized), so peers must
     # also agree on the hill vision version or one side sees through hills.
     from iop_hill_vision import FEATURE_VERSION
     result['feature/hill_vision']=FEATURE_VERSION
+    # Preverian ground/air changes the rules: peers must agree (see iop_ground).
+    import iop_ground
+    result['feature/preverian_ground']=iop_ground.FEATURE_VERSION if iop_ground.configured() else 'off'
     return {'protocol':1,'files':result}
 
 def compare(local, remote):
